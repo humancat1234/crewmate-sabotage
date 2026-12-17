@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crewmate Sabotage — Multiplayer Browser Game</title>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #151c2c;
+      --accent: #38bdf8;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --text: #f1f5f9;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    #lobby {
+      background: var(--panel);
+      padding: 20px 24px;
+      border-radius: 12px;
+      max-width: 540px;
+      width: 100%;
+      margin-bottom: 16px;
+      border: 1px solid #263148;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    input, button {
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: var(--text);
+      font-size: 14px;
+    }
+    button {
+      background: var(--accent);
+      color: #06121e;
+      font-weight: 700;
+      border: none;
+      cursor: pointer;
+    }
+    button.danger { background: var(--danger); color: #fff; }
+    button.secondary { background: #334155; color: var(--text); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    #gameWrap {
+      display: none;
+      gap: 14px;
+      max-width: 1020px;
+      width: 100%;
+      align-items: flex-start;
+    }
+    canvas {
+      background: #101724;
+      border-radius: 12px;
+      border: 2px solid #263148;
+    }
+    #sidebar {
+      flex: 1;
+      min-width: 240px;
+      background: var(--panel);
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid #263148;
+    }
+    #log {
+      height: 150px;
+      overflow-y: auto;
+      background: #0b0f17;
+      padding: 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      margin: 10px 0;
+      line-height: 1.45;
+    }
+    #meetingModal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 20;
+    }
+    .modalCard {
+      background: var(--panel);
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 20px;
+      max-width: 460px;
+      width: 100%;
+    }
+    .voteBtn {
+      display: flex;
+      justify-content: space-between;
+      width: 100%;
+      margin: 6px 0;
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid #334155;
+    }
+  </style>
+</head>
+<body>
+  <div id="lobby">
+    <h2>Crewmate Sabotage</h2>
+    <p style="margin:4px 0 12px;font-size:13px;color:#94a3b8;">
+      Move with <b>WASD</b> or <b>Arrow Keys</b>. Press <b>E</b> near a task station to complete tasks, or near a crewmate (if Impostor) to tag them.
+    </p>
+    <div class="row">
+      <input id="nameInput" placeholder="Your nickname" maxlength="14" value="Player" />
+      <input id="colorInput" type="color" value="#38bdf8" title="Pick your color" />
+      <button id="hostBtn">Create Room (Host)</button>
+    </div>
+    <div class="row">
+      <input id="joinCodeInput" placeholder="Enter Host Room Code" />
+      <button id="joinBtn" class="secondary">Join Room</button>
+    </div>
+    <p id="statusText" style="margin-top:10px;font-size:13px;color:#38bdf8;"></p>
+    <div id="playerList" style="font-size:13px;margin-top:8px;"></div>
+    <div class="row">
+      <button id="startBtn" style="display:none;">Start Match (2+ Players)</button>
+    </div>
+  </div>
+
+  <div id="gameWrap">
+    <canvas id="gameCanvas" width="660" height="460"></canvas>
+    <div id="sidebar">
+      <div id="roleBanner" style="font-weight:800;font-size:16px;margin-bottom:6px;"></div>
+      <div id="taskBar" style="font-size:13px;margin-bottom:10px;"></div>
+      <button id="actionBtn" style="width:100%;margin-bottom:8px;">Interact (E)</button>
+      <button id="meetingBtn" class="secondary" style="width:100%;">Call Emergency Meeting</button>
+      <div id="log"></div>
+      <form id="chatForm" style="display:flex;gap:6px;">
+        <input id="chatInput" placeholder="Say something..." style="flex:1;" />
+        <button type="submit">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="meetingModal">
+    <div class="modalCard">
+      <h3 id="meetingTitle" style="margin-top:0;">Emergency Meeting</h3>
+      <p style="font-size:13px;color:#cbd5e1;">Click a player to vote them out, or skip.</p>
+      <div id="voteOptions"></div>
+      <button id="skipVoteBtn" class="secondary" style="width:100%;margin-top:8px;">Skip Vote</button>
+    </div>
+  </div>
+
+  <script>
+    const MAP = {
+      walls: [
+        { x: 180, y: 90, w: 120, h: 24 },
+        { x: 380, y: 90, w: 110, h: 24 },
+        { x: 180, y: 330, w: 310, h: 24 },
+        { x: 295, y: 170, w: 70, h: 90 }
+      ],
+      tasks: [
+        { id: 0, x: 90, y: 80, label: "Calibrate Reactor" },
+        { id: 1, x: 570, y: 80, label: "Route Comms" },
+        { id: 2, x: 90, y: 380, label: "Empty Trash" },
+        { id: 3, x: 570, y: 380, label: "Align Oxygen" }
+      ],
+      meetingSpot: { x: 330, y: 230 }
+    };
+
+    let peer = null;
+    let isHost = false;
+    let myId = null;
+    let conns = {}; // id -> DataConnection (host uses this for all peers; peer uses 'host')
+
+    let state = {
+      phase: "lobby", // lobby | playing | meeting | ended
+      players: {},  // id -> { id, name, color, x, y, alive, isImpostor, tasksDone, lastKill }
+      totalTasks: 4,
+      votes: {},
+      winner: null
+    };
+
+    const keys = {};
+    window.addEventListener("keydown", (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (e.key.toLowerCase() === "e" && state.phase === "playing") handleAction();
+    });
+    window.addEventListener("keyup", (e) => {
+      keys[e.key.toLowerCase()] = false;
+    });
+
+    const $ = (id) => document.getElementById(id);
+
+    function addLog(msg) {
+      const div = document.createElement("div");
+      div.textContent = msg;
+      $("log").appendChild(div);
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+
+    function broadcastState() {
+      if (!isHost) return;
+      checkWinConditions();
+      const payload = { type: "STATE", state };
+      Object.values(conns).forEach((c) => c.open && c.send(payload));
+      renderUI();
+    }
+
+    function sendToHost(msg) {
+      if (isHost) {
+        handleHostMessage(myId, msg);
+      } else if (conns.host && conns.host.open) {
+        conns.host.send(msg);
+      }
+    }
+
+    function checkWinConditions() {
+      if (state.phase !== "playing") return;
+      const alive = Object.values(state.players).filter((p) => p.alive);
+      const impostors = alive.filter((p) => p.isImpostor);
+      const crew = alive.filter((p) => !p.isImpostor);
+
+      if (impostors.length === 0) {
+        state.phase = "ended";
+        state.winner = "Crewmates win! All impostors were ejected.";
+      } else if (impostors.length >= crew.length) {
+        state.phase = "ended";
+        state.winner = "Impostors win! They outnumber the crew.";
+      } else {
+        const crewAll = Object.values(state.players).filter((p) => !p.isImpostor);
+        if (crewAll.length > 0 && crewAll.every((p) => p.tasksDone >= state.totalTasks)) {
+          state.phase = "ended";
+          state.winner = "Crewmates win! All tasks completed.";
+        }
+      }
+    }
+
+    function handleHostMessage(senderId, msg) {
+      const p = state.players[senderId];
+      if (!p) return;
+
+      if (msg.type === "MOVE" && state.phase === "playing" && p.alive) {
+        const nx = Math.max(20, Math.min(640, msg.x));
+        const ny = Math.max(20, Math.min(440, msg.y));
+        if (!hitsWall(nx, ny)) {
+          p.x = nx;
+          p.y = ny;
+        }
+      } else if (msg.type === "TASK" && state.phase === "playing" && p.alive && !p.isImpostor) {
+        if (p.tasksDone < state.totalTasks) {
+          p.tasksDone += 1;
+          addLog(`${p.name} finished a task (${p.tasksDone}/${state.totalTasks}).`);
+        }
+      } else if (msg.type === "TAG" && state.phase === "playing" && p.alive && p.isImpostor) {
+        const now = Date.now();
+        if (now - (p.lastKill || 0) < 8000) return; // 8s cooldown
+        const target = state.players[msg.targetId];
+        if (target && target.alive && !target.isImpostor && Math.hypot(target.x - p.x, target.y - p.y) < 48) {
+          target.alive = false;
+          p.lastKill = now;
+          addLog(`${target.name} was eliminated!`);
+        }
+      } else if (msg.type === "MEETING" && state.phase === "playing" && p.alive) {
+        state.phase = "meeting";
+        state.votes = {};
+        addLog(`${p.name} called an emergency meeting!`);
+      } else if (msg.type === "VOTE" && state.phase === "meeting" && p.alive) {
+        if (state.votes[senderId]) return;
+        state.votes[senderId] = msg.targetId; // playerId or "SKIP"
+        const aliveCount = Object.values(state.players).filter((pl) => pl.alive).length;
+        if (Object.keys(state.votes).length >= aliveCount) {
+          tallyVotes();
+        }
+      } else if (msg.type === "CHAT") {
+        const text = `${p.name}${p.alive ? "" : " [Ghost]"}: ${msg.text}`;
+        Object.values(conns).forEach((c) => c.open && c.send({ type: "CHAT", text }));
+        addLog(text);
+      }
+      broadcastState();
+    }
+
+    function tallyVotes() {
+      const counts = {};
+      Object.values(state.votes).forEach((v) => {
+        counts[v] = (counts[v] || 0) + 1;
+      });
+      let topChoice = "SKIP";
+      let topVotes = 0;
+      let tie = false;
+
+      for (const [choice, count] of Object.entries(counts)) {
+        if (count > topVotes) {
+          topVotes = count;
+          topChoice = choice;
+          tie = false;
+        } else if (count === topVotes) {
+          tie = true;
+        }
+      }
+
+      if (!tie && topChoice !== "SKIP" && state.players[topChoice]) {
+        state.players[topChoice].alive = false;
+        addLog(`${state.players[topChoice].name} was voted out.`);
+      } else {
+        addLog("No one was ejected (tie or skipped).");
+      }
+
+      // Reset positions around meeting spot
+      Object.values(state.players).forEach((pl, idx) => {
+        const angle = (idx / Math.max(1, Object.keys(state.players).length)) * Math.PI * 2;
+        pl.x = MAP.meetingSpot.x + Math.cos(angle) * 45;
+        pl.y = MAP.meetingSpot.y + Math.sin(angle) * 45;
+      });
+
+      state.phase = "playing";
+      state.votes = {};
+    }
+
+    function hitsWall(x, y) {
+      const r = 14;
+      return MAP.walls.some(
+        (w) => x + r > w.x && x - r < w.x + w.w && y + r > w.y && y - r < w.y + w.h
+      );
+    }
+
+    function handleAction() {
+      const me = state.players[myId];
+      if (!me || !me.alive) return;
+
+      if (me.isImpostor) {
+        const nearest = Object.values(state.players).find(
+          (other) => other.id !== myId && other.alive && !other.isImpostor && Math.hypot(other.x - me.x, other.y - me.y) < 48
+        );
+        if (nearest) {
+          sendToHost({ type: "TAG", targetId: nearest.id });
+        }
+      } else {
+        const nearTask = MAP.tasks.some((t) => Math.hypot(t.x - me.x, t.y - me.y) < 38);
+        if (nearTask) {
+          sendToHost({ type: "TASK" });
+        }
+      }
+    }
+
+    $("hostBtn").onclick = () => {
+      const name = $("nameInput").value.trim() || "Host";
+      const color = $("colorInput").value;
+      peer = new Peer();
+      peer.on("open", (id) => {
+        isHost = true;
+        myId = id;
+        state.players[id] = {
+          id, name, color,
+          x: 120, y: 220,
+          alive: true, isImpostor: false, tasksDone: 0, lastKill: 0
+        };
+        $("statusText").textContent = `Room Code: ${id} (Share this with friends)`;
+        $("startBtn").style.display = "inline-block";
+        renderLobby();
+      });
+      peer.on("connection", (conn) => {
+        conns[conn.peer] = conn;
+        conn.on("data", (data) => {
+          if (data.type === "JOIN") {
+            state.players[conn.peer] = {
+              id: conn.peer,
+              name: data.name || "Crewmate",
+              color: data.color || "#facc15",
+              x: 120, y: 220,
+              alive: true, isImpostor: false, tasksDone: 0, lastKill: 0
+            };
+            addLog(`${state.players[conn.peer].name} joined.`);
+            broadcastState();
+            renderLobby();
+          } else {
+            handleHostMessage(conn.peer, data);
+          }
+        });
+        conn.on("close", () => {
+          delete conns[conn.peer];
+          delete state.players[conn.peer];
+          broadcastState();
+          renderLobby();
+        });
+      });
+    };
+
+    $("joinBtn").onclick = () => {
+      const code = $("joinCodeInput").value.trim();
+      if (!code) return;
+      const name = $("nameInput").value.trim() || "Crewmate";
+      const color = $("colorInput").value;
+      peer = new Peer();
+      peer.on("open", (id) => {
+        isHost = false;
+        myId = id;
+        const conn = peer.connect(code);
+        conns.host = conn;
+        conn.on("open", () => {
+          $("statusText").textContent = "Connected! Waiting for host to start...";
+          conn.send({ type: "JOIN", name, color });
+        });
+        conn.on("data", (data) => {
+          if (data.type === "STATE") {
+            state = data.state;
+            renderLobby();
+            renderUI();
+          } else if (data.type === "CHAT") {
+            addLog(data.text);
+          }
+        });
+      });
+    };
+
+    $("startBtn").onclick = () => {
+      const ids = Object.keys(state.players);
+      if (ids.length < 2) return alert("Need at least 2 players to start.");
+      const impId = ids[Math.floor(Math.random() * ids.length)];
+      ids.forEach((id, i) => {
+        state.players[id].alive = true;
+        state.players[id].isImpostor = id === impId;
+        state.players[id].tasksDone = 0;
+        state.players[id].x = 100 + (i % 4) * 50;
+        state.players[id].y = 180 + Math.floor(i / 4) * 50;
+      });
+      state.phase = "playing";
+      state.winner = null;
+      state.votes = {};
+      addLog("Match started! Crewmates: complete tasks. Impostor: eliminate crewmates.");
+      broadcastState();
+    };
+
+    $("actionBtn").onclick = handleAction;
+    $("meetingBtn").onclick = () => sendToHost({ type: "MEETING" });
+    $("skipVoteBtn").onclick = () => sendToHost({ type: "VOTE", targetId: "SKIP" });
+
+    $("chatForm").onsubmit = (e) => {
+      e.preventDefault();
+      const txt = $("chatInput").value.trim();
+      if (!txt) return;
+      sendToHost({ type: "CHAT", text: txt });
+      $("chatInput").value = "";
+    };
+
+    function renderLobby() {
+      const list = Object.values(state.players).map((p) => p.name).join(", ");
+      $("playerList").textContent = list ? `Players in room: ${list}` : "";
+      if (state.phase !== "lobby") {
+        $("lobby").style.display = "none";
+        $("gameWrap").style.display = "flex";
+      }
+    }
+
+    function renderUI() {
+      const me = state.players[myId];
+      if (!me) return;
+
+      $("roleBanner").textContent = me.alive
+        ? (me.isImpostor ? "Role: IMPOSTOR (Eliminate crewmates)" : "Role: CREWMATE (Finish all tasks)")
+        : "Status: ELIMINATED (Ghost)";
+      $("roleBanner").style.color = me.isImpostor ? "#ef4444" : "#38bdf8";
+
+      const crew = Object.values(state.players).filter((p) => !p.isImpostor);
+      const totalDone = crew.reduce((sum, p) => sum + p.tasksDone, 0);
+      const totalGoal = crew.length * state.totalTasks;
+      $("taskBar").textContent = `Crew Task Progress: ${totalDone}/${totalGoal} | Your Tasks: ${me.tasksDone}/${state.totalTasks}`;
+
+      $("actionBtn").textContent = me.isImpostor ? "Eliminate Nearby Crew (E)" : "Complete Task (E)";
+      $("actionBtn").disabled = !me.alive || state.phase !== "playing";
+      $("meetingBtn").disabled = !me.alive || state.phase !== "playing";
+
+      if (state.phase === "meeting") {
+        $("meetingModal").style.display = "flex";
+        const box = $("voteOptions");
+        box.innerHTML = "";
+        Object.values(state.players)
+          .filter((p) => p.alive)
+          .forEach((p) => {
+            const btn = document.createElement("button");
+            btn.className = "voteBtn";
+            btn.textContent = p.name;
+            btn.disabled = Boolean(state.votes[myId]);
+            btn.onclick = () => sendToHost({ type: "VOTE", targetId: p.id });
+            box.appendChild(btn);
+          });
+        $("skipVoteBtn").disabled = Boolean(state.votes[myId]);
+      } else {
+        $("meetingModal").style.display = "none";
+      }
+
+      if (state.phase === "ended") {
+        $("roleBanner").textContent = state.winner;
+        $("roleBanner").style.color = "#22c55e";
+      }
+    }
+
+    // Local movement + canvas loop
+    const ctx = $("gameCanvas").getContext("2d");
+    setInterval(() => {
+      const me = state.players[myId];
+      if (!me || !me.alive || state.phase !== "playing") return;
+      let dx = 0, dy = 0;
+      if (keys["w"] || keys["arrowup"]) dy -= 1;
+      if (keys["s"] || keys["arrowdown"]) dy += 1;
+      if (keys["a"] || keys["arrowleft"]) dx -= 1;
+      if (keys["d"] || keys["arrowright"]) dx += 1;
+      if (dx || dy) {
+        const len = Math.hypot(dx, dy);
+        const speed = 3.2;
+        const nx = me.x + (dx / len) * speed;
+        const ny = me.y + (dy / len) * speed;
+        sendToHost({ type: "MOVE", x: nx, y: ny });
+      }
+    }, 33);
+
+    function draw() {
+      ctx.clearRect(0, 0, 660, 460);
+
+      // Walls
+      ctx.fillStyle = "#263148";
+      MAP.walls.forEach((w) => ctx.fillRect(w.x, w.y, w.w, w.h));
+
+      // Meeting button spot
+      ctx.beginPath();
+      ctx.arc(MAP.meetingSpot.x, MAP.meetingSpot.y, 24, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(239, 68, 68, 0.2)";
+      ctx.fill();
+      ctx.strokeStyle = "#ef4444";
+      ctx.stroke();
+
+      // Tasks
+      MAP.tasks.forEach((t) => {
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 12, 0, Math.PI * 2);
+        ctx.fillStyle = "#facc15";
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(t.label, t.x, t.y - 17);
+      });
+
+      // Players
+      Object.values(state.players).forEach((p) => {
+        ctx.save();
+        ctx.globalAlpha = p.alive ? 1 : 0.35;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        ctx.lineWidth = p.id === myId ? 3 : 1.5;
+        ctx.strokeStyle = p.id === myId ? "#ffffff" : "#0f172a";
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "12px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(p.name + (p.alive ? "" : " ✕"), p.x, p.y - 19);
+        ctx.restore();
+      });
+
+      requestAnimationFrame(draw);
+    }
+    draw();
+  </script>
+</body>
+</html>
